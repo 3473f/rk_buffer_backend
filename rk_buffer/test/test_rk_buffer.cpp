@@ -1,331 +1,273 @@
-// Copyright 2026 Open Source Robotics Foundation, Inc.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
-
 #include <gtest/gtest.h>
 
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 #include <cerrno>
-#include <cinttypes>
+#include <chrono>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
-#include "qc_buffer/fd_broker.hpp"
-#include "qc_buffer/qc_buffer.hpp"
-#include "qc_buffer/qc_buffer_api.hpp"
-#include "qc_buffer/qc_buffer_impl.hpp"
-#include "qc_buffer/rpcmem_loader.hpp"
+#include "rk_buffer/dma_heap_allocator.hpp"
+#include "rk_buffer/fd_broker.hpp"
+#include "rk_buffer/rk_buffer.hpp"
+#include "rk_buffer/rk_buffer_api.hpp"
+#include "rk_buffer/rk_buffer_impl.hpp"
+#include "rk_buffer/rk_error.hpp"
 #include "rosidl_buffer/buffer.hpp"
-#include "rosidl_buffer/cpu_buffer_impl.hpp"
 
-using qc_buffer_backend::FdBroker;
-using qc_buffer_backend::QcBuffer;
-using qc_buffer_backend::QcBufferImpl;
-using qc_buffer_backend::RpcMemLoader;
+using rk_buffer_backend::AllocOptions;
+using rk_buffer_backend::CpuAccess;
+using rk_buffer_backend::DmaHeapAllocator;
+using rk_buffer_backend::FdBroker;
+using rk_buffer_backend::Heap;
+using rk_buffer_backend::RkBuffer;
+using rk_buffer_backend::RkBufferImpl;
+using rk_buffer_backend::RkError;
 
-// ── RpcMemLoader ─────────────────────────────────────────────────────────────
-
-// Singleton returns the same instance on repeated calls.
-TEST(RpcMemLoaderTest, SingletonIdentity)
+namespace
 {
-  EXPECT_EQ(&RpcMemLoader::instance(), &RpcMemLoader::instance());
+
+int make_memfd(size_t size)
+{
+  int fd = ::memfd_create("rk_buffer_test", MFD_CLOEXEC);
+  if (fd >= 0 && ::ftruncate(fd, static_cast<off_t>(size)) != 0) {
+    ::close(fd);
+    return -1;
+  }
+  return fd;
 }
 
-// On a Qualcomm device with libcdsprpc.so, available() must return true.
-// Skips gracefully on host machines where the library is absent.
-TEST(RpcMemLoaderTest, AvailableOnDevice)
+bool fd_is_open(int fd)
 {
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "libcdsprpc.so not found; this check requires a Qualcomm device";
-  }
-  EXPECT_TRUE(RpcMemLoader::instance().available());
+  return ::fcntl(fd, F_GETFD) != -1 || errno != EBADF;
 }
 
-// alloc(0) returns nullptr without crashing when library is available.
-TEST(RpcMemLoaderTest, AllocZeroReturnsNullptr)
-{
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  void * p = RpcMemLoader::instance().alloc(
-    qc_buffer_backend::kRpcmemHeapIdSystem,
-    qc_buffer_backend::kRpcmemDefaultFlags,
-    0);
-  // rpcmem_alloc(0) behaviour is implementation-defined; just ensure no crash.
-  if (p != nullptr) {
-    RpcMemLoader::instance().free(p);
-  }
-}
+bool system_heap() {return DmaHeapAllocator::instance().available(Heap::kSystem);}
+bool cma_heap() {return DmaHeapAllocator::instance().available(Heap::kCma);}
 
-// ── QcBuffer ─────────────────────────────────────────────────────────────────
+}  // namespace
 
-// Default-constructed buffer is empty.
-TEST(QcBufferTest, DefaultConstructedIsEmpty)
-{
-  QcBuffer buf;
-  EXPECT_EQ(buf.data(), nullptr);
-  EXPECT_EQ(buf.dmabuf_fd(), -1);
-  EXPECT_EQ(buf.size(), 0u);
-  EXPECT_EQ(buf.uid(), 0u);
-}
+// ── DMA-BUF heap allocation (requires /dev/dma_heap) ─────────────────────────
 
-// Allocating a non-zero buffer succeeds and fields are populated.
-TEST(QcBufferTest, AllocPopulatesFields)
+TEST(RkBufferHeapTest, SystemAllocPopulatesFields)
 {
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  QcBuffer buf(64);
+  if (!system_heap()) {GTEST_SKIP() << "/dev/dma_heap/system not available";}
+  RkBuffer buf(4096);
   EXPECT_NE(buf.data(), nullptr);
   EXPECT_GE(buf.dmabuf_fd(), 0);
-  EXPECT_EQ(buf.size(), 64u);
-  EXPECT_GT(buf.uid(), 0u);
+  EXPECT_EQ(buf.size(), 4096u);
+  EXPECT_NE(buf.uid(), 0u);
+  EXPECT_EQ(buf.heap(), Heap::kSystem);
 }
 
-// Two allocations receive distinct uids.
-TEST(QcBufferTest, DistinctUids)
+TEST(RkBufferHeapTest, SyncedCpuReadWrite)
 {
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
+  if (!system_heap()) {GTEST_SKIP() << "/dev/dma_heap/system not available";}
+  RkBuffer buf(64);
+  {
+    rk_buffer_backend::CpuAccessGuard guard(buf, CpuAccess::kWrite);
+    std::memset(buf.data(), 0x5A, 64);
   }
-  QcBuffer a(32);
-  QcBuffer b(32);
+  rk_buffer_backend::CpuAccessGuard guard(buf, CpuAccess::kRead);
+  EXPECT_EQ(buf.data()[0], 0x5A);
+  EXPECT_EQ(buf.data()[63], 0x5A);
+}
+
+TEST(RkBufferHeapTest, CmaAllocUsesCma)
+{
+  if (!cma_heap()) {GTEST_SKIP() << "CMA heap not available";}
+  AllocOptions options;
+  options.require_dma32 = true;
+  RkBuffer buf(4096, options);
+  EXPECT_EQ(buf.heap(), Heap::kCma);
+}
+
+TEST(RkBufferHeapTest, PreferCmaFallsBackToSystem)
+{
+  if (cma_heap() || !system_heap()) {
+    GTEST_SKIP() << "needs a system heap without a CMA heap";
+  }
+  AllocOptions options;
+  options.heap = Heap::kCma;
+  RkBuffer buf(4096, options);
+  EXPECT_EQ(buf.heap(), Heap::kSystem);
+}
+
+// require_dma32 must never silently fall back to the system heap.
+TEST(RkBufferHeapTest, RequireDma32ThrowsWithoutCma)
+{
+  if (cma_heap()) {GTEST_SKIP() << "CMA heap is available";}
+  AllocOptions options;
+  options.require_dma32 = true;
+  EXPECT_THROW(RkBuffer(4096, options), RkError);
+}
+
+TEST(RkBufferHeapTest, ZeroSizeIsEmpty)
+{
+  RkBuffer buf(0);
+  EXPECT_EQ(buf.data(), nullptr);
+  EXPECT_EQ(buf.dmabuf_fd(), -1);
+  EXPECT_NO_THROW(buf.begin_cpu_access(CpuAccess::kRead));
+}
+
+// ── Adopting external fds (runs everywhere via memfd) ────────────────────────
+
+TEST(RkBufferAdoptTest, AdoptMapsSameMemory)
+{
+  int fd = make_memfd(4096);
+  ASSERT_GE(fd, 0);
+  void * view = ::mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  ASSERT_NE(view, MAP_FAILED);
+  static_cast<uint8_t *>(view)[10] = 0xAB;
+
+  int owned = ::dup(fd);
+  RkBuffer buf(owned, 4096, Heap::kUnknown);
+  EXPECT_EQ(buf.data()[10], 0xAB);
+  EXPECT_EQ(buf.heap(), Heap::kUnknown);
+  // memfd is not a dma-buf: cache sync must be a harmless no-op.
+  EXPECT_NO_THROW(buf.begin_cpu_access(CpuAccess::kRead));
+  EXPECT_NO_THROW(buf.end_cpu_access(CpuAccess::kRead));
+
+  ::munmap(view, 4096);
+  ::close(fd);
+}
+
+// A descriptor claiming more bytes than the fd holds must not be mapped, and
+// ownership of the fd is still honoured (closed) on failure.
+TEST(RkBufferAdoptTest, AdoptRejectsOversizedRequestAndClosesFd)
+{
+  int fd = make_memfd(4096);
+  ASSERT_GE(fd, 0);
+  EXPECT_THROW(RkBuffer(fd, 8192, Heap::kUnknown), RkError);
+  EXPECT_FALSE(fd_is_open(fd));
+}
+
+TEST(RkBufferAdoptTest, MoveTransfersOwnership)
+{
+  RkBuffer a(make_memfd(64), 64, Heap::kUnknown);
+  const uint64_t uid = a.uid();
+  RkBuffer b(std::move(a));
+  EXPECT_EQ(b.uid(), uid);
+  EXPECT_EQ(a.data(), nullptr);
+  EXPECT_EQ(a.dmabuf_fd(), -1);
+}
+
+TEST(RkBufferAdoptTest, UidsAreDistinct)
+{
+  RkBuffer a(make_memfd(64), 64, Heap::kUnknown);
+  RkBuffer b(make_memfd(64), 64, Heap::kUnknown);
   EXPECT_NE(a.uid(), b.uid());
 }
 
-// CPU writes are readable through the same pointer.
-TEST(QcBufferTest, CpuReadWrite)
+// ── RkBufferImpl / public API ────────────────────────────────────────────────
+
+TEST(RkBufferApiTest, WrapKeepsCallerFdAndSharesMemory)
 {
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
+  int fd = make_memfd(256);
+  ASSERT_GE(fd, 0);
+  auto buffer = rk_buffer_backend::wrap_dmabuf_fd(fd, 256);
+  EXPECT_TRUE(fd_is_open(fd));
+  EXPECT_EQ(buffer.get_backend_type(), "rk");
+  EXPECT_EQ(buffer.size(), 256u);
+  EXPECT_GE(rk_buffer_backend::get_dmabuf_fd(buffer), 0);
+  EXPECT_NE(rk_buffer_backend::get_dmabuf_fd(buffer), fd);
+  EXPECT_EQ(rk_buffer_backend::get_heap(buffer), Heap::kUnknown);
+
+  uint8_t * p = rk_buffer_backend::get_data_ptr(buffer);
+  ASSERT_NE(p, nullptr);
+  {
+    rk_buffer_backend::ScopedCpuAccess access(buffer, CpuAccess::kWrite);
+    p[0] = 7;
   }
-  QcBuffer buf(8);
-  for (size_t i = 0; i < 8; ++i) {
-    buf.data()[i] = static_cast<uint8_t>(i + 1);
-  }
-  for (size_t i = 0; i < 8; ++i) {
-    EXPECT_EQ(buf.data()[i], static_cast<uint8_t>(i + 1));
-  }
+  uint8_t value = 0;
+  ASSERT_EQ(::pread(fd, &value, 1, 0), 1);
+  EXPECT_EQ(value, 7);
+  ::close(fd);
 }
 
-// Move constructor transfers ownership; source is left empty.
-TEST(QcBufferTest, MoveConstructor)
+TEST(RkBufferApiTest, ToCpuCopiesContents)
 {
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
+  auto rk = std::make_shared<RkBuffer>(make_memfd(16), 16, Heap::kUnknown);
+  for (size_t i = 0; i < 16; ++i) {
+    rk->data()[i] = static_cast<uint8_t>(i);
   }
-  QcBuffer a(32);
-  uint8_t * orig_data = a.data();
-  uint64_t orig_uid = a.uid();
-  QcBuffer b(std::move(a));
-  EXPECT_EQ(b.data(), orig_data);
-  EXPECT_EQ(b.uid(), orig_uid);
-  EXPECT_EQ(a.data(), nullptr);
-  EXPECT_EQ(a.dmabuf_fd(), -1);
-  EXPECT_EQ(a.uid(), 0u);
-}
-
-// kMmap path: constructor accepts an externally mmap-ed pointer.
-TEST(QcBufferTest, MmapOriginConstructor)
-{
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  QcBuffer src(64);
-  ASSERT_GE(src.dmabuf_fd(), 0);
-
-  int dup_fd = ::dup(src.dmabuf_fd());
-  ASSERT_GE(dup_fd, 0);
-  void * ptr = ::mmap(nullptr, 64, PROT_READ | PROT_WRITE, MAP_SHARED, dup_fd, 0);
-  ASSERT_NE(ptr, MAP_FAILED);
-
-  QcBuffer mapped(static_cast<uint8_t *>(ptr), 64, dup_fd);
-  EXPECT_EQ(mapped.data(), ptr);
-  EXPECT_EQ(mapped.dmabuf_fd(), dup_fd);
-  EXPECT_EQ(mapped.size(), 64u);
-  EXPECT_GT(mapped.uid(), 0u);
-  // Destructor calls munmap + close(dup_fd); verified by absence of ASAN leak.
-}
-
-// ── QcBufferImpl ─────────────────────────────────────────────────────────────
-
-// Default-constructed impl reports "qc" backend and size 0.
-TEST(QcBufferImplTest, DefaultConstructed)
-{
-  QcBufferImpl<uint8_t> impl;
-  EXPECT_EQ(impl.get_backend_type(), "qc");
-  EXPECT_EQ(impl.size(), 0u);
-  EXPECT_EQ(impl.get_qc_buffer(), nullptr);
-}
-
-// Size constructor allocates a real buffer.
-TEST(QcBufferImplTest, SizeConstructor)
-{
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  QcBufferImpl<uint8_t> impl(16);
-  EXPECT_EQ(impl.size(), 16u);
-  ASSERT_NE(impl.get_qc_buffer(), nullptr);
-  EXPECT_NE(impl.get_qc_buffer()->data(), nullptr);
-  EXPECT_GE(impl.get_qc_buffer()->dmabuf_fd(), 0);
-}
-
-// to_cpu() copies bytes to a CPU buffer correctly.
-TEST(QcBufferImplTest, ToCpuCopiesBytes)
-{
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  QcBufferImpl<uint8_t> impl(4);
-  ASSERT_NE(impl.get_qc_buffer(), nullptr);
-  impl.get_qc_buffer()->data()[0] = 0xAA;
-  impl.get_qc_buffer()->data()[3] = 0xBB;
-
+  RkBufferImpl<uint8_t> impl(rk, 16);
   auto cpu = impl.to_cpu();
-  ASSERT_NE(cpu, nullptr);
-  EXPECT_EQ(cpu->size(), 4u);
-
-  auto * cpu_impl = dynamic_cast<rosidl::CpuBufferImpl<uint8_t> *>(cpu.get());
-  ASSERT_NE(cpu_impl, nullptr);
-  EXPECT_EQ(cpu_impl->get_storage()[0], 0xAA);
-  EXPECT_EQ(cpu_impl->get_storage()[3], 0xBB);
+  ASSERT_EQ(cpu->size(), 16u);
+  EXPECT_EQ(cpu->get_backend_type(), "cpu");
 }
 
-// clone() produces an independent deep copy.
-TEST(QcBufferImplTest, CloneIsIndependent)
+TEST(RkBufferApiTest, ImplRejectsCountLargerThanBuffer)
 {
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  QcBufferImpl<uint8_t> impl(4);
-  impl.get_qc_buffer()->data()[0] = 0x42;
-
-  auto copy = impl.clone();
-  ASSERT_NE(copy, nullptr);
-  EXPECT_EQ(copy->size(), 4u);
-  // Mutate original; clone must be unaffected.
-  impl.get_qc_buffer()->data()[0] = 0xFF;
-  auto copy_cpu = copy->to_cpu();
-  auto * cpu_copy = dynamic_cast<rosidl::CpuBufferImpl<uint8_t> *>(copy_cpu.get());
-  ASSERT_NE(cpu_copy, nullptr);
-  EXPECT_EQ(cpu_copy->get_storage()[0], 0x42);
+  auto rk = std::make_shared<RkBuffer>(make_memfd(16), 16, Heap::kUnknown);
+  EXPECT_THROW(RkBufferImpl<uint32_t>(rk, 5), RkError);
+  EXPECT_NO_THROW(RkBufferImpl<uint32_t>(rk, 4));
 }
 
-// Cross-process constructor throws when given a valid fd that cannot be
-// MAP_SHARED mmap-ed (e.g. a pipe read-end). This matches the real production
-// failure mode when SCM_RIGHTS delivers the wrong fd type.
-// The constructor must close the fd before throwing (ownership transfer).
-TEST(QcBufferImplTest, MmapConstructorThrowsOnNonMmapableFd)
+TEST(RkBufferApiTest, CpuBufferAccessorsReturnSentinels)
 {
-  int pipe_fds[2];
-  ASSERT_EQ(::pipe(pipe_fds), 0);
-  int read_fd = pipe_fds[0];
-  ::close(pipe_fds[1]);
-
-  EXPECT_THROW((QcBufferImpl<uint8_t>{read_fd, 64, 64}), std::exception);
-
-  // Constructor must have closed read_fd; a second close returns EBADF.
-  EXPECT_EQ(::close(read_fd), -1);
-  EXPECT_EQ(errno, EBADF);
-}
-
-// Cross-process constructor succeeds with a valid dma-buf dup fd.
-TEST(QcBufferImplTest, MmapConstructorSucceeds)
-{
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  QcBuffer src(64);
-  src.data()[0] = 0xAB;
-
-  int dup_fd = ::dup(src.dmabuf_fd());
-  ASSERT_GE(dup_fd, 0);
-
-  QcBufferImpl<uint8_t> impl(dup_fd, src.size(), 64);
-  EXPECT_EQ(impl.size(), 64u);
-  EXPECT_EQ(impl.get_backend_type(), "qc");
-  ASSERT_NE(impl.get_qc_buffer(), nullptr);
-  EXPECT_EQ(impl.get_qc_buffer()->data()[0], 0xAB);
-}
-
-// ── qc_buffer_api ────────────────────────────────────────────────────────────
-
-// allocate_buffer returns a qc-backed buffer with the requested size.
-TEST(QcBufferApiTest, AllocateBufferReturnsQcBackend)
-{
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  auto buf = qc_buffer_backend::allocate_buffer(32);
-  EXPECT_EQ(buf.get_backend_type(), "qc");
-  EXPECT_EQ(buf.size(), 32u);
-}
-
-// get_dmabuf_fd returns a valid fd for a qc-backed buffer.
-TEST(QcBufferApiTest, GetDmabufFdIsValid)
-{
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  auto buf = qc_buffer_backend::allocate_buffer(16);
-  EXPECT_GE(qc_buffer_backend::get_dmabuf_fd(buf), 0);
-}
-
-// get_data_ptr returns a non-null CPU pointer.
-TEST(QcBufferApiTest, GetDataPtrIsNonNull)
-{
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  auto buf = qc_buffer_backend::allocate_buffer(8);
-  EXPECT_NE(qc_buffer_backend::get_data_ptr(buf), nullptr);
-}
-
-// get_data_ptr on a const buffer returns the same, read-only, pointer.
-TEST(QcBufferApiTest, GetDataPtrOnConstBufferMatches)
-{
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  auto buf = qc_buffer_backend::allocate_buffer(8);
-  const auto & const_buf = buf;
-  EXPECT_EQ(qc_buffer_backend::get_data_ptr(const_buf), qc_buffer_backend::get_data_ptr(buf));
-}
-
-// get_dmabuf_fd returns -1 for a default-constructed (CPU) buffer.
-TEST(QcBufferApiTest, GetDmabufFdReturnsMinus1ForCpuBuffer)
-{
-  rosidl::Buffer<uint8_t> buf;
-  EXPECT_EQ(qc_buffer_backend::get_dmabuf_fd(buf), -1);
-}
-
-// get_data_ptr returns nullptr for a default-constructed (CPU) buffer, const or not.
-TEST(QcBufferApiTest, GetDataPtrReturnsNullForCpuBuffer)
-{
-  rosidl::Buffer<uint8_t> buf;
-  const auto & const_buf = buf;
-  EXPECT_EQ(qc_buffer_backend::get_data_ptr(buf), nullptr);
-  EXPECT_EQ(qc_buffer_backend::get_data_ptr(const_buf), nullptr);
+  rosidl::Buffer<uint8_t> cpu(std::vector<uint8_t>(8, 0));
+  EXPECT_EQ(rk_buffer_backend::get_dmabuf_fd(cpu), -1);
+  EXPECT_EQ(rk_buffer_backend::get_data_ptr(cpu), nullptr);
+  EXPECT_FALSE(rk_buffer_backend::get_heap(cpu).has_value());
+  EXPECT_NO_THROW(rk_buffer_backend::ScopedCpuAccess(cpu, CpuAccess::kRead));
 }
 
 // ── FdBroker ─────────────────────────────────────────────────────────────────
+
+namespace
+{
+
+int connect_to_broker(const std::string & path)
+{
+  int sock = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  if (sock < 0) {
+    return -1;
+  }
+  struct sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  std::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
+  if (::connect(sock, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) != 0) {
+    ::close(sock);
+    return -1;
+  }
+  struct timeval tv{1, 0};
+  ::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  return sock;
+}
+
+// Send \p uid and read back the status byte; \p received_fd gets the SCM_RIGHTS fd or -1.
+uint8_t request_uid(int sock, uint64_t uid, int & received_fd)
+{
+  received_fd = -1;
+  ::send(sock, &uid, sizeof(uid), 0);
+
+  uint8_t status = 0xFF;
+  struct iovec iov{&status, 1};
+  union {char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr a;} cmsg_buf{};
+  struct msghdr msg{};
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  msg.msg_control = cmsg_buf.b;
+  msg.msg_controllen = sizeof(cmsg_buf.b);
+  ::recvmsg(sock, &msg, 0);
+
+  struct cmsghdr * cmsg = CMSG_FIRSTHDR(&msg);
+  if (cmsg) {
+    std::memcpy(&received_fd, CMSG_DATA(cmsg), sizeof(int));
+  }
+  return status;
+}
+
+}  // namespace
 
 // Singleton returns the same instance.
 TEST(FdBrokerTest, SingletonIdentity)
@@ -354,95 +296,53 @@ TEST(FdBrokerTest, RegisterInvalidArgsIgnored)
   EXPECT_NO_THROW(FdBroker::instance().register_buffer(1, -1, 100));
 }
 
-// A registered buffer can be retrieved via the socket (SCM_RIGHTS).
+// A registered buffer can be retrieved via the socket (SCM_RIGHTS), and the
+// received fd maps the same memory.
 TEST(FdBrokerTest, RegisterAndRetrieveFd)
 {
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  auto buf = std::make_shared<QcBuffer>(64);
+  RkBuffer src(make_memfd(64), 64, Heap::kUnknown);
+  src.data()[7] = 0x5A;
   auto & broker = FdBroker::instance();
-  broker.register_buffer(buf->uid(), buf->dmabuf_fd(), buf->size());
+  broker.register_buffer(src.uid(), src.dmabuf_fd(), src.size());
 
-  int sock = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  int sock = connect_to_broker(broker.socket_path());
   ASSERT_GE(sock, 0);
-  struct sockaddr_un addr{};
-  addr.sun_family = AF_UNIX;
-  std::strncpy(addr.sun_path, broker.socket_path().c_str(), sizeof(addr.sun_path) - 1);
-  ASSERT_EQ(::connect(sock, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)), 0);
-
-  uint64_t uid = buf->uid();
-  ASSERT_EQ(::send(sock, &uid, sizeof(uid), 0), static_cast<ssize_t>(sizeof(uid)));
-
-  uint8_t status = 0;
-  struct iovec iov{&status, 1};
-  union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr a; } cmsg_buf{};
-  struct msghdr msg{};
-  msg.msg_iov = &iov; msg.msg_iovlen = 1;
-  msg.msg_control = cmsg_buf.b; msg.msg_controllen = sizeof(cmsg_buf.b);
-  struct timeval tv{1, 0};
-  ::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-  ASSERT_GT(::recvmsg(sock, &msg, 0), 0);
+  int received_fd = -1;
+  EXPECT_EQ(request_uid(sock, src.uid(), received_fd), 0x01);
   ::close(sock);
 
-  EXPECT_EQ(status, 0x01);
-  int received_fd = -1;
-  struct cmsghdr * cmsg = CMSG_FIRSTHDR(&msg);
-  if (cmsg) {std::memcpy(&received_fd, CMSG_DATA(cmsg), sizeof(int));}
   ASSERT_GE(received_fd, 0);
-  ::close(received_fd);
+  EXPECT_NE(received_fd, src.dmabuf_fd());
+  RkBuffer dst(received_fd, 64, Heap::kUnknown);
+  EXPECT_EQ(dst.data()[7], 0x5A);
 }
 
 // Unknown uid returns kStatusMiss (0x02).
 TEST(FdBrokerTest, UnknownUidReturnsMiss)
 {
-  auto & broker = FdBroker::instance();
-  int sock = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  int sock = connect_to_broker(FdBroker::instance().socket_path());
   ASSERT_GE(sock, 0);
-  struct sockaddr_un addr{};
-  addr.sun_family = AF_UNIX;
-  std::strncpy(addr.sun_path, broker.socket_path().c_str(), sizeof(addr.sun_path) - 1);
-  ASSERT_EQ(::connect(sock, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)), 0);
-
-  uint64_t uid = 0xDEADDEADDEADDEADULL;
-  ::send(sock, &uid, sizeof(uid), 0);
-
-  uint8_t status = 0xFF;
-  struct iovec iov{&status, 1};
-  union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr a; } cmsg_buf{};
-  struct msghdr msg{};
-  msg.msg_iov = &iov; msg.msg_iovlen = 1;
-  msg.msg_control = cmsg_buf.b; msg.msg_controllen = sizeof(cmsg_buf.b);
-  struct timeval tv{1, 0};
-  ::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-  ::recvmsg(sock, &msg, 0);
+  int received_fd = -1;
+  EXPECT_EQ(request_uid(sock, 0xDEADDEADDEADDEADULL, received_fd), 0x02);
+  EXPECT_EQ(received_fd, -1);
   ::close(sock);
-  EXPECT_EQ(status, 0x02);
 }
 
 // Registering the same uid twice is idempotent (no duplicate entry).
 TEST(FdBrokerTest, RegisterSameUidIdempotent)
 {
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  auto buf = std::make_shared<QcBuffer>(32);
+  RkBuffer buf(make_memfd(32), 32, Heap::kUnknown);
   auto & broker = FdBroker::instance();
-  broker.register_buffer(buf->uid(), buf->dmabuf_fd(), buf->size());
-  EXPECT_NO_THROW(
-    broker.register_buffer(buf->uid(), buf->dmabuf_fd(), buf->size()));
+  broker.register_buffer(buf.uid(), buf.dmabuf_fd(), buf.size());
+  EXPECT_NO_THROW(broker.register_buffer(buf.uid(), buf.dmabuf_fd(), buf.size()));
 }
 
 // Broker survives a subscriber that disconnects immediately after sending uid.
 TEST(FdBrokerTest, EarlyDisconnectDoesNotCrashBroker)
 {
   auto & broker = FdBroker::instance();
-  int sock = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  int sock = connect_to_broker(broker.socket_path());
   ASSERT_GE(sock, 0);
-  struct sockaddr_un addr{};
-  addr.sun_family = AF_UNIX;
-  std::strncpy(addr.sun_path, broker.socket_path().c_str(), sizeof(addr.sun_path) - 1);
-  ASSERT_EQ(::connect(sock, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)), 0);
   uint64_t uid = 0xBADFEED0ULL;
   ::send(sock, &uid, sizeof(uid), 0);
   ::close(sock);

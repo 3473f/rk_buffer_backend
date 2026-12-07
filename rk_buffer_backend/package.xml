@@ -3,26 +3,27 @@
 <package format="3">
   <name>rk_buffer_backend</name>
   <version>0.1.0</version>
-  <description>Pluginlib backend for dma-buf backed rosidl::Buffer transport
-  on Rockchip platforms, providing intra-process zero-copy with CPU
-  fallback otherwise.</description>
+  <description>Pluginlib backend for DMA-BUF heap backed rosidl::Buffer transport
+  on Rockchip RK3588, providing zero-copy sharing with RKNPU / RGA / MPP and
+  CPU fallback otherwise.</description>
 
-  <maintainer email="mohamed.abdelaziz@tutanota.de">Mohamed Abdelaziz</maintainer>
+  <maintainer email="maintainer@example.com">TODO</maintainer>
   <license>Apache-2.0</license>
-  <author email="nasong@qti.qualcomm.com">Na Song</author>
-  <author email="mohamed.abdelaziz@tutanota.de">Mohamed Abdelaziz</author>
 
   <buildtool_depend>ament_cmake_auto</buildtool_depend>
 
-  <depend>qc_buffer</depend>
-  <depend>qc_buffer_backend_msgs</depend>
+  <depend>rk_buffer</depend>
+  <depend>rk_buffer_backend_msgs</depend>
   <depend>pluginlib</depend>
   <depend>rcutils</depend>
+  <depend>rmw</depend>
+  <depend>rosidl_buffer</depend>
   <depend>rosidl_buffer_backend</depend>
   <depend>rosidl_buffer_backend_registry</depend>
   <depend>rosidl_runtime_cpp</depend>
   <depend>rosidl_typesupport_cpp</depend>
 
+  <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
 

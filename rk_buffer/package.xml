@@ -15,7 +15,7 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <depend>rosidl_buffer</depend>
-  <depend>qc_buffer_backend_msgs</depend>
+  <depend>rk_buffer_backend_msgs</depend>
   <depend>rmw</depend>
   <depend>rcutils</depend>
 

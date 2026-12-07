@@ -16,7 +16,7 @@ find_package(rmw REQUIRED)
 find_package(rcutils REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
-  src/rpcmem_loader.cpp
+  src/dma_heap_allocator.cpp
   src/rk_buffer.cpp
   src/fd_broker.cpp
 )

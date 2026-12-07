@@ -4,6 +4,6 @@
   <class name="rk"
          type="rk_buffer_backend::RkBufferBackend"
          base_class_type="rosidl::BufferBackend">
-    <description>Rockchip backend for buffer serialization with dma-buf zero-copy</description>
+    <description>Rockchip RK3588 backend for buffer serialization with DMA-BUF heap zero-copy</description>
   </class>
 </library>

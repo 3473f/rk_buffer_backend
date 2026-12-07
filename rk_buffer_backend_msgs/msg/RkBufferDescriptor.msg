@@ -2,7 +2,8 @@
 # Copyright 2026 Mohamed Abdelaziz
 #
 # Changes:
-# - Introduce heap type constants and filed to the message definition
+# - Introduce heap type constants and field
+# - Remove vaddr
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -21,19 +22,18 @@ uint8 HEAP_UNKNOWN = 0      # Imported fd: origin unknown
 uint8 HEAP_SYSTEM = 1       # /dev/dma_heap/system: scattered pages, may lie above 4 GB
 uint8 HEAP_CMA = 2          # /dev/dma_heap/cma: physically contiguous
 
-uint64 size                 # Number of elements (Phase 1: equals byte count since uint8_t)
+uint64 size                 # Number of elements (equals byte count since only uint8_t is supported)
 string element_type_name    # Type name for validation (e.g. typeid(uint8_t).name())
 
-# Intra-process zero-copy core fields
-int32  pid                  # Publisher process ID; subscriber compares getpid() for same-process
-uint64 vaddr                # Publisher CPU virtual address (valid within the same process)
-uint64 uid                  # Unique per allocation, used for registry lookup and staleness detection
+# Publisher-side identification
+int32  pid                  # Publisher process ID (diagnostics only)
+uint64 uid                  # Random per-allocation id; the subscriber presents it to the publisher's FdBroker to fetch the fd
 
-# dma-buf metadata (same-process registration; cross-process transfer in Phase 2)
-int32  dmabuf_fd            # dma-buf file descriptor (directly valid within the same process)
-uint64 dmabuf_size          # Byte size for mapping
+# dma-buf metadata
+int32  dmabuf_fd            # Publisher-side fd number (diagnostics only; not valid in the subscriber's process)
+uint64 dmabuf_size          # Byte size of the dma-buf, used by the subscriber for mmap
 uint8  heap                 # One of the HEAP_* constants above
 
-# --- Reserved for Phase 2 (cross-process SCM_RIGHTS); not populated in Phase 1 ---
-bool   use_ipc             # Whether cross-process IPC is used (always false in Phase 1)
-string ipc_socket_path     # Phase 2: Unix socket path for passing the fd
+# fd delivery (SCM_RIGHTS over the publisher's FdBroker socket)
+bool   use_ipc              # True when the fd can be fetched from the publisher's FdBroker
+string ipc_socket_path      # Unix socket of the publisher's FdBroker

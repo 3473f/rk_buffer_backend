@@ -12,37 +12,37 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Minimal subscriber demonstrating qc_buffer_backend.
+// Minimal subscriber demonstrating rk_buffer_backend.
 //
-// It accepts any buffer backend. When the message arrives qc-backed (same
-// process as the publisher), it reads the ION/dma-buf memory directly through
-// the CPU pointer and can hand the dma-buf fd to the HTP for zero-copy access.
+// It accepts any buffer backend. When the message arrives rk-backed (same
+// process as the publisher), it reads the dma-buf memory directly through
+// the CPU pointer and can hand the dma-buf fd to RKNN, RGA or MPP for zero-copy access.
 // Otherwise it reads the payload the normal way (CPU fallback).
 
 #include <memory>
 
-#include "qc_buffer/qc_buffer_api.hpp"
+#include "rk_buffer/rk_buffer_api.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_components/register_node_macro.hpp"
 #include "sensor_msgs/msg/image.hpp"
 
-class QcImageSubscriber : public rclcpp::Node
+class RkImageSubscriber : public rclcpp::Node
 {
 public:
-  explicit QcImageSubscriber(const rclcpp::NodeOptions & options)
-  : Node("qc_image_subscriber", options), count_(0)
+  explicit RkImageSubscriber(const rclcpp::NodeOptions & options)
+  : Node("rk_image_subscriber", options), count_(0)
   {
-    // Accept whatever backend the publisher used (qc when co-located, cpu
+    // Accept whatever backend the publisher used (rk when co-located, cpu
     // otherwise).
     rclcpp::SubscriptionOptions sub_opts;
     sub_opts.acceptable_buffer_backends = "any";
 
     subscription_ = this->create_subscription<sensor_msgs::msg::Image>(
-      "qc_image", 10,
-      std::bind(&QcImageSubscriber::on_image, this, std::placeholders::_1),
+      "rk_image", 10,
+      std::bind(&RkImageSubscriber::on_image, this, std::placeholders::_1),
       sub_opts);
 
-    RCLCPP_INFO(this->get_logger(), "qc_image_subscriber started");
+    RCLCPP_INFO(this->get_logger(), "rk_image_subscriber started");
   }
 
 private:
@@ -51,15 +51,15 @@ private:
     ++count_;
     const std::string backend = msg->data.get_backend_type();
 
-    if (backend == "qc") {
-      // Zero-copy: read the same ION memory the publisher wrote.
-      const int fd = qc_buffer_backend::get_dmabuf_fd(msg->data);
-      const uint8_t * p = qc_buffer_backend::get_data_ptr(msg->data);
+    if (backend == "rk") {
+      // Zero-copy: read the same dma-buf memory the publisher wrote.
+      const int fd = rk_buffer_backend::get_dmabuf_fd(msg->data);
+      const uint8_t * p = rk_buffer_backend::get_data_ptr(msg->data);
       const uint8_t first = (p != nullptr && msg->data.size() > 0) ? p[0] : 0;
 
       RCLCPP_INFO(this->get_logger(),
-        "image #%zu: %ux%u, %zu bytes, backend=qc, dmabuf_fd=%d, first_byte=%u "
-        "(pass fd to the HTP accelerator for zero-copy)",
+        "image #%zu: %ux%u, %zu bytes, backend=rk, dmabuf_fd=%d, first_byte=%u "
+        "(pass fd to RKNN / RGA / MPP for zero-copy)",
         count_, msg->width, msg->height, msg->data.size(), fd, first);
     } else {
       // CPU fallback: read the payload the normal way.
@@ -75,4 +75,4 @@ private:
   size_t count_;
 };
 
-RCLCPP_COMPONENTS_REGISTER_NODE(QcImageSubscriber)
+RCLCPP_COMPONENTS_REGISTER_NODE(RkImageSubscriber)

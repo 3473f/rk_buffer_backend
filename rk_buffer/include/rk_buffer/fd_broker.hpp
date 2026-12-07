@@ -33,14 +33,14 @@ namespace rk_buffer_backend
 ///
 /// FdBroker is a process-level singleton. The publisher calls register_buffer()
 /// for each newly published buffer; the broker holds a dup(fd) so the dma-buf
-/// kernel object stays alive even after QcBuffer destructs. Any subscriber
+/// kernel object stays alive even after RkBuffer destructs. Any subscriber
 /// (same process or different process on the same device) connects to the Unix
 /// socket, sends the uid, and receives a new fd via SCM_RIGHTS.
 ///
 /// The rolling window (kCapacity entries) bounds retained memory. Once a uid
 /// is evicted, the broker closes its dup_fd; subscribers that have already
 /// taken a copy are unaffected (they hold their own kernel reference).
-class QC_BUFFER_PUBLIC FdBroker
+class RK_BUFFER_PUBLIC FdBroker
 {
 public:
   static FdBroker & instance();

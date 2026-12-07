@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#ifndef QC_BUFFER__VISIBILITY_CONTROL_H_
-#define QC_BUFFER__VISIBILITY_CONTROL_H_
+#ifndef RK_BUFFER__VISIBILITY_CONTROL_H_
+#define RK_BUFFER__VISIBILITY_CONTROL_H_
 
 #ifdef __cplusplus
 extern "C"
@@ -22,27 +22,27 @@ extern "C"
 
 #if defined _WIN32 || defined __CYGWIN__
   #ifdef __GNUC__
-    #define QC_BUFFER_EXPORT __attribute__ ((dllexport))
-    #define QC_BUFFER_IMPORT __attribute__ ((dllimport))
+    #define RK_BUFFER_EXPORT __attribute__ ((dllexport))
+    #define RK_BUFFER_IMPORT __attribute__ ((dllimport))
   #else
-    #define QC_BUFFER_EXPORT __declspec(dllexport)
-    #define QC_BUFFER_IMPORT __declspec(dllimport)
+    #define RK_BUFFER_EXPORT __declspec(dllexport)
+    #define RK_BUFFER_IMPORT __declspec(dllimport)
   #endif
-  #ifdef QC_BUFFER_BUILDING_DLL
-    #define QC_BUFFER_PUBLIC QC_BUFFER_EXPORT
+  #ifdef RK_BUFFER_BUILDING_DLL
+    #define RK_BUFFER_PUBLIC RK_BUFFER_EXPORT
   #else
-    #define QC_BUFFER_PUBLIC QC_BUFFER_IMPORT
+    #define RK_BUFFER_PUBLIC RK_BUFFER_IMPORT
   #endif
-  #define QC_BUFFER_LOCAL
+  #define RK_BUFFER_LOCAL
 #else
-  #define QC_BUFFER_EXPORT __attribute__ ((visibility("default")))
-  #define QC_BUFFER_IMPORT
+  #define RK_BUFFER_EXPORT __attribute__ ((visibility("default")))
+  #define RK_BUFFER_IMPORT
   #if __GNUC__ >= 4
-    #define QC_BUFFER_PUBLIC __attribute__ ((visibility("default")))
-    #define QC_BUFFER_LOCAL  __attribute__ ((visibility("hidden")))
+    #define RK_BUFFER_PUBLIC __attribute__ ((visibility("default")))
+    #define RK_BUFFER_LOCAL  __attribute__ ((visibility("hidden")))
   #else
-    #define QC_BUFFER_PUBLIC
-    #define QC_BUFFER_LOCAL
+    #define RK_BUFFER_PUBLIC
+    #define RK_BUFFER_LOCAL
   #endif
 #endif
 
@@ -50,4 +50,4 @@ extern "C"
 }
 #endif
 
-#endif  // QC_BUFFER__VISIBILITY_CONTROL_H_
+#endif  // RK_BUFFER__VISIBILITY_CONTROL_H_

@@ -1,94 +1,145 @@
-// Copyright 2026 Open Source Robotics Foundation, Inc.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+#include "rk_buffer/rk_buffer.hpp"
 
-#include "qc_buffer/qc_buffer.hpp"
-
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
-#include <atomic>
+#include <cerrno>
+#include <cstring>
+#include <mutex>
+#include <random>
 #include <string>
-#include <utility>
 
-#include "qc_buffer/qc_error.hpp"
-#include "qc_buffer/rpcmem_loader.hpp"
+#include "rcutils/logging_macros.h"
+#include "rk_buffer/rk_error.hpp"
 
-namespace qc_buffer_backend
+namespace rk_buffer_backend
 {
 
 namespace
 {
 
+// Random (not sequential) uids so other local processes cannot enumerate
+// buffers held by a publisher's FdBroker.
 uint64_t next_uid()
 {
-  static std::atomic<uint64_t> counter{1};
-  return counter.fetch_add(1, std::memory_order_relaxed);
+  static std::mutex mutex;
+  static std::mt19937_64 rng{[] {
+      std::random_device rd;
+      std::seed_seq seq{rd(), rd(), rd(), rd(), rd(), rd(), rd(), rd()};
+      return std::mt19937_64(seq);
+    }()};
+  std::lock_guard<std::mutex> lock(mutex);
+  uint64_t uid = 0;
+  while (uid == 0) {
+    uid = rng();
+  }
+  return uid;
+}
+
+uint64_t sync_flags(CpuAccess access)
+{
+  switch (access) {
+    case CpuAccess::kRead: return DMA_BUF_SYNC_READ;
+    case CpuAccess::kWrite: return DMA_BUF_SYNC_WRITE;
+    default: return DMA_BUF_SYNC_RW;
+  }
+}
+
+void dmabuf_sync(int fd, uint64_t flags)
+{
+  if (fd < 0) {
+    return;
+  }
+  struct dma_buf_sync sync{};
+  sync.flags = flags;
+  int ret;
+  do {
+    ret = ::ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+  } while (ret < 0 && (errno == EINTR || errno == EAGAIN));
+  if (ret < 0) {
+    if (errno == ENOTTY) {
+      return;  // Not a dma-buf (e.g. memfd): no device cache to maintain.
+    }
+    throw RkError(std::string("DMA_BUF_IOCTL_SYNC failed: ") + std::strerror(errno));
+  }
 }
 
 }  // namespace
 
-QcBuffer::QcBuffer(size_t byte_size)
+RkBuffer::RkBuffer(size_t byte_size, const AllocOptions & options)
 {
   if (byte_size == 0) {
     return;
   }
-
-  auto & loader = RpcMemLoader::instance();
-  if (!loader.available()) {
-    throw QcError(
-            "qc buffer allocation requested but rpcmem (libcdsprpc.so) is unavailable");
+  Heap used = Heap::kUnknown;
+  fd_ = DmaHeapAllocator::instance().allocate(options, byte_size, used);
+  heap_ = used;
+  try {
+    map(byte_size);
+  } catch (...) {
+    reset();
+    throw;
   }
+}
 
-  ptr_ = static_cast<uint8_t *>(
-    loader.alloc(kRpcmemHeapIdSystem, kRpcmemDefaultFlags, byte_size));
-  if (ptr_ == nullptr) {
-    throw QcError("rpcmem_alloc failed for " + std::to_string(byte_size) + " bytes");
-  }
-
-  fd_ = loader.to_fd(ptr_);
+RkBuffer::RkBuffer(int fd, size_t byte_size, Heap heap)
+: fd_(fd), heap_(heap)
+{
   if (fd_ < 0) {
-    loader.free(ptr_);
-    ptr_ = nullptr;
-    throw QcError("rpcmem_to_fd failed");
+    fd_ = -1;
+    throw RkError("RkBuffer: invalid fd");
   }
+  try {
+    if (byte_size == 0) {
+      throw RkError("RkBuffer: cannot adopt an fd with size 0");
+    }
+    const off_t actual = ::lseek(fd_, 0, SEEK_END);
+    if (actual < 0) {
+      throw RkError(
+              std::string("RkBuffer: cannot determine fd size: ") + std::strerror(errno));
+    }
+    ::lseek(fd_, 0, SEEK_SET);
+    if (static_cast<uint64_t>(actual) < byte_size) {
+      throw RkError(
+              "RkBuffer: fd is " + std::to_string(actual) + " bytes, smaller than requested " +
+              std::to_string(byte_size));
+    }
+    map(byte_size);
+  } catch (...) {
+    reset();
+    throw;
+  }
+}
 
+void RkBuffer::map(size_t byte_size)
+{
+  void * ptr = ::mmap(nullptr, byte_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
+  if (ptr == MAP_FAILED) {
+    throw RkError(std::string("RkBuffer: mmap failed: ") + std::strerror(errno));
+  }
+  ptr_ = static_cast<uint8_t *>(ptr);
   size_ = byte_size;
   uid_ = next_uid();
-  origin_ = Origin::kRpcmem;
 }
 
-QcBuffer::QcBuffer(uint8_t * ptr, size_t size, int fd)
-: ptr_(ptr), fd_(fd), size_(size), uid_(next_uid()), origin_(Origin::kMmap)
-{
-}
-
-QcBuffer::~QcBuffer()
+RkBuffer::~RkBuffer()
 {
   reset();
 }
 
-QcBuffer::QcBuffer(QcBuffer && other) noexcept
-: ptr_(other.ptr_), fd_(other.fd_), size_(other.size_),
-  uid_(other.uid_), origin_(other.origin_)
+RkBuffer::RkBuffer(RkBuffer && other) noexcept
+: ptr_(other.ptr_), fd_(other.fd_), size_(other.size_), uid_(other.uid_), heap_(other.heap_)
 {
   other.ptr_ = nullptr;
   other.fd_ = -1;
   other.size_ = 0;
   other.uid_ = 0;
+  other.heap_ = Heap::kUnknown;
 }
 
-QcBuffer & QcBuffer::operator=(QcBuffer && other) noexcept
+RkBuffer & RkBuffer::operator=(RkBuffer && other) noexcept
 {
   if (this != &other) {
     reset();
@@ -96,31 +147,58 @@ QcBuffer & QcBuffer::operator=(QcBuffer && other) noexcept
     fd_ = other.fd_;
     size_ = other.size_;
     uid_ = other.uid_;
-    origin_ = other.origin_;
+    heap_ = other.heap_;
     other.ptr_ = nullptr;
     other.fd_ = -1;
     other.size_ = 0;
     other.uid_ = 0;
+    other.heap_ = Heap::kUnknown;
   }
   return *this;
 }
 
-void QcBuffer::reset() noexcept
+void RkBuffer::reset() noexcept
 {
   if (ptr_ != nullptr) {
-    if (origin_ == Origin::kMmap) {
-      ::munmap(ptr_, size_);
-      if (fd_ >= 0) {
-        ::close(fd_);
-      }
-    } else {
-      RpcMemLoader::instance().free(ptr_);
-    }
+    ::munmap(ptr_, size_);
     ptr_ = nullptr;
+  }
+  if (fd_ >= 0) {
+    ::close(fd_);
   }
   fd_ = -1;
   size_ = 0;
   uid_ = 0;
+  heap_ = Heap::kUnknown;
 }
 
-}  // namespace qc_buffer_backend
+void RkBuffer::begin_cpu_access(CpuAccess access) const
+{
+  if (ptr_ != nullptr) {
+    dmabuf_sync(fd_, DMA_BUF_SYNC_START | sync_flags(access));
+  }
+}
+
+void RkBuffer::end_cpu_access(CpuAccess access) const
+{
+  if (ptr_ != nullptr) {
+    dmabuf_sync(fd_, DMA_BUF_SYNC_END | sync_flags(access));
+  }
+}
+
+CpuAccessGuard::CpuAccessGuard(const RkBuffer & buffer, CpuAccess access)
+: buffer_(buffer), access_(access)
+{
+  buffer_.begin_cpu_access(access_);
+}
+
+CpuAccessGuard::~CpuAccessGuard()
+{
+  try {
+    buffer_.end_cpu_access(access_);
+  } catch (const RkError & e) {
+    RCUTILS_LOG_ERROR_NAMED("rk_buffer_backend", "end_cpu_access failed: %s", e.what());
+  }
+}
+
+}  // namespace rk_buffer_backend

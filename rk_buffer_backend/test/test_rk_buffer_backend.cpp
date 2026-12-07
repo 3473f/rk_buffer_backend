@@ -1,232 +1,175 @@
-// Copyright 2026 Open Source Robotics Foundation, Inc.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
-
 #include <gtest/gtest.h>
 
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include <memory>
 #include <string>
 #include <typeinfo>
+#include <vector>
 
-#include "qc_buffer/fd_broker.hpp"
-#include "qc_buffer/qc_buffer.hpp"
-#include "qc_buffer/qc_buffer_api.hpp"
-#include "qc_buffer/qc_buffer_impl.hpp"
-#include "qc_buffer/rpcmem_loader.hpp"
-#include "qc_buffer_backend/qc_buffer_backend.hpp"
-#include "qc_buffer_backend_msgs/msg/qc_buffer_descriptor.hpp"
+#include "rk_buffer/dma_heap_allocator.hpp"
+#include "rk_buffer/fd_broker.hpp"
+#include "rk_buffer/rk_buffer.hpp"
+#include "rk_buffer/rk_buffer_impl.hpp"
+#include "rk_buffer_backend/rk_buffer_backend.hpp"
+#include "rk_buffer_backend_msgs/msg/rk_buffer_descriptor.hpp"
 #include "rmw/topic_endpoint_info.h"
+#include "rosidl_buffer/cpu_buffer_impl.hpp"
 
-using qc_buffer_backend::FdBroker;
-using qc_buffer_backend::QcBuffer;
-using qc_buffer_backend::QcBufferBackend;
-using qc_buffer_backend::QcBufferImpl;
-using qc_buffer_backend::RpcMemLoader;
+using rk_buffer_backend::DmaHeapAllocator;
+using rk_buffer_backend::FdBroker;
+using rk_buffer_backend::Heap;
+using rk_buffer_backend::RkBuffer;
+using rk_buffer_backend::RkBufferBackend;
+using rk_buffer_backend::RkBufferImpl;
+using Descriptor = rk_buffer_backend_msgs::msg::RkBufferDescriptor;
 
 namespace
 {
 
-/// Build a zeroed endpoint info (no GID information).
 rmw_topic_endpoint_info_t make_endpoint()
 {
-  rmw_topic_endpoint_info_t ep = rmw_get_zero_initialized_topic_endpoint_info();
-  return ep;
+  return rmw_get_zero_initialized_topic_endpoint_info();
+}
+
+int make_memfd(size_t size)
+{
+  int fd = ::memfd_create("rk_backend_test", MFD_CLOEXEC);
+  if (fd >= 0 && ::ftruncate(fd, static_cast<off_t>(size)) != 0) {
+    ::close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+size_t impl_size(const std::unique_ptr<void, void (*)(void *)> & p)
+{
+  return static_cast<const rosidl::BufferImplBase<uint8_t> *>(p.get())->size();
+}
+
+Descriptor valid_descriptor()
+{
+  Descriptor desc;
+  desc.element_type_name = typeid(uint8_t).name();
+  desc.use_ipc = true;
+  desc.uid = 0x1234ULL;
+  desc.size = 64;
+  desc.dmabuf_size = 64;
+  desc.ipc_socket_path = FdBroker::instance().socket_path();
+  return desc;
 }
 
 }  // namespace
 
-// ── QcBufferBackend basic interface ──────────────────────────────────────────
-
-// Backend type string is "qc".
-TEST(QcBufferBackendTest, BackendTypeIsQc)
+TEST(RkBufferBackendTest, BackendTypeIsRk)
 {
-  QcBufferBackend backend;
-  EXPECT_EQ(backend.get_backend_type(), "qc");
+  EXPECT_EQ(RkBufferBackend().get_backend_type(), "rk");
 }
 
-// Descriptor type support is non-null.
-TEST(QcBufferBackendTest, DescriptorTypeSupportNonNull)
+TEST(RkBufferBackendTest, CreateDescriptorReturnsNullForNonRkImpl)
 {
-  QcBufferBackend backend;
-  EXPECT_NE(backend.get_descriptor_type_support(), nullptr);
+  RkBufferBackend backend;
+  rosidl::CpuBufferImpl<uint8_t> cpu;
+  EXPECT_EQ(backend.create_descriptor_with_endpoint(&cpu, make_endpoint()), nullptr);
 }
 
-// create_empty_descriptor returns a non-null, zero-initialized descriptor.
-TEST(QcBufferBackendTest, CreateEmptyDescriptorNonNull)
+// Publisher -> descriptor -> subscriber maps the same memory (memfd stands in
+// for a dma-buf so this runs on any Linux host).
+TEST(RkBufferBackendTest, RoundTripZeroCopy)
 {
-  QcBufferBackend backend;
-  auto desc = backend.create_empty_descriptor();
-  ASSERT_NE(desc, nullptr);
-  const auto * typed =
-    static_cast<const qc_buffer_backend_msgs::msg::QcBufferDescriptor *>(desc.get());
-  EXPECT_EQ(typed->uid, 0u);
-  EXPECT_FALSE(typed->use_ipc);
-}
-
-// ── create_descriptor_with_endpoint ──────────────────────────────────────────
-
-// Returns nullptr for a non-QcBufferImpl impl pointer.
-TEST(QcBufferBackendTest, CreateDescriptorReturnsNullForNonQcImpl)
-{
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  QcBufferBackend backend;
-  auto ep = make_endpoint();
-  // nullptr impl must return nullptr immediately.
-  auto desc = backend.create_descriptor_with_endpoint(nullptr, ep);
-  EXPECT_EQ(desc, nullptr);
-}
-
-// Successful path: descriptor is populated with correct fields.
-TEST(QcBufferBackendTest, CreateDescriptorPopulatesFields)
-{
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  QcBufferBackend backend;
+  RkBufferBackend backend;
   auto ep = make_endpoint();
 
-  QcBufferImpl<uint8_t> impl(32);
-  auto desc_ptr = backend.create_descriptor_with_endpoint(&impl, ep);
-  ASSERT_NE(desc_ptr, nullptr);
-
-  const auto * desc =
-    static_cast<const qc_buffer_backend_msgs::msg::QcBufferDescriptor *>(desc_ptr.get());
-
-  EXPECT_EQ(desc->size, 32u);
-  EXPECT_EQ(desc->element_type_name, std::string(typeid(uint8_t).name()));
-  EXPECT_EQ(desc->pid, static_cast<int32_t>(getpid()));
-  EXPECT_GT(desc->uid, 0u);
-  EXPECT_GE(desc->dmabuf_fd, 0);
-  EXPECT_GT(desc->dmabuf_size, 0u);
-  EXPECT_TRUE(desc->use_ipc);
-  EXPECT_FALSE(desc->ipc_socket_path.empty());
-}
-
-// Descriptor ipc_socket_path contains the current pid.
-TEST(QcBufferBackendTest, CreateDescriptorSocketPathContainsPid)
-{
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  QcBufferBackend backend;
-  auto ep = make_endpoint();
-
-  QcBufferImpl<uint8_t> impl(16);
-  auto desc_ptr = backend.create_descriptor_with_endpoint(&impl, ep);
-  ASSERT_NE(desc_ptr, nullptr);
-
-  const auto * desc =
-    static_cast<const qc_buffer_backend_msgs::msg::QcBufferDescriptor *>(desc_ptr.get());
-  EXPECT_NE(
-    desc->ipc_socket_path.find(std::to_string(getpid())),
-    std::string::npos);
-}
-
-// ── from_descriptor_with_endpoint ────────────────────────────────────────────
-
-// Returns empty impl (not null) for descriptor with mismatched element type.
-TEST(QcBufferBackendTest, FromDescriptorReturnsEmptyOnTypeMismatch)
-{
-  QcBufferBackend backend;
-  auto ep = make_endpoint();
-
-  qc_buffer_backend_msgs::msg::QcBufferDescriptor desc;
-  desc.element_type_name = "wrong_type";
-  desc.use_ipc = false;
-
-  auto result = backend.from_descriptor_with_endpoint(&desc, ep);
-  ASSERT_NE(result.get(), nullptr);
-  const auto * impl =
-    static_cast<const rosidl::BufferImplBase<uint8_t> *>(result.get());
-  EXPECT_EQ(impl->size(), 0u);
-}
-
-// Returns empty impl for descriptor without IPC socket path.
-TEST(QcBufferBackendTest, FromDescriptorReturnsEmptyWhenNoSocketPath)
-{
-  QcBufferBackend backend;
-  auto ep = make_endpoint();
-
-  qc_buffer_backend_msgs::msg::QcBufferDescriptor desc;
-  desc.element_type_name = typeid(uint8_t).name();
-  desc.use_ipc = false;
-  desc.ipc_socket_path = "";
-
-  auto result = backend.from_descriptor_with_endpoint(&desc, ep);
-  ASSERT_NE(result.get(), nullptr);
-  const auto * impl =
-    static_cast<const rosidl::BufferImplBase<uint8_t> *>(result.get());
-  EXPECT_EQ(impl->size(), 0u);
-}
-
-// Full roundtrip: create descriptor then reconstruct impl from it.
-TEST(QcBufferBackendTest, RoundTripZeroCopy)
-{
-  if (!RpcMemLoader::instance().available()) {
-    GTEST_SKIP() << "rpcmem not available";
-  }
-  QcBufferBackend backend;
-  auto ep = make_endpoint();
-
-  // Publisher side: allocate and write a known pattern.
-  QcBufferImpl<uint8_t> pub_impl(8);
-  pub_impl.get_qc_buffer()->data()[0] = 0xDE;
-  pub_impl.get_qc_buffer()->data()[7] = 0xAD;
+  auto rk = std::make_shared<RkBuffer>(make_memfd(32), 32, Heap::kCma);
+  RkBufferImpl<uint8_t> pub_impl(rk, 32);
+  rk->data()[0] = 0xDE;
+  rk->data()[31] = 0xAD;
 
   auto desc_ptr = backend.create_descriptor_with_endpoint(&pub_impl, ep);
   ASSERT_NE(desc_ptr, nullptr);
+  const auto * desc = static_cast<const Descriptor *>(desc_ptr.get());
+  EXPECT_EQ(desc->size, 32u);
+  EXPECT_EQ(desc->uid, rk->uid());
+  EXPECT_EQ(desc->heap, Descriptor::HEAP_CMA);
+  EXPECT_TRUE(desc->use_ipc);
 
-  // Subscriber side: reconstruct from descriptor.
-  auto sub_result = backend.from_descriptor_with_endpoint(desc_ptr.get(), ep);
-  ASSERT_NE(sub_result.get(), nullptr);
+  auto sub = backend.from_descriptor_with_endpoint(desc_ptr.get(), ep);
+  const auto * sub_impl = static_cast<const RkBufferImpl<uint8_t> *>(sub.get());
+  ASSERT_NE(sub_impl->get_rk_buffer(), nullptr);
+  EXPECT_EQ(sub_impl->size(), 32u);
+  EXPECT_EQ(sub_impl->get_backend_type(), "rk");
+  EXPECT_EQ(sub_impl->get_rk_buffer()->heap(), Heap::kCma);
+  EXPECT_EQ(sub_impl->get_rk_buffer()->data()[0], 0xDE);
+  EXPECT_EQ(sub_impl->get_rk_buffer()->data()[31], 0xAD);
 
-  const auto * sub_impl =
-    static_cast<const QcBufferImpl<uint8_t> *>(sub_result.get());
-  ASSERT_NE(sub_impl->get_qc_buffer(), nullptr);
-
-  EXPECT_EQ(sub_impl->size(), 8u);
-  EXPECT_EQ(sub_impl->get_backend_type(), "qc");
-  // Same physical memory: subscriber sees the bytes the publisher wrote.
-  EXPECT_EQ(sub_impl->get_qc_buffer()->data()[0], 0xDE);
-  EXPECT_EQ(sub_impl->get_qc_buffer()->data()[7], 0xAD);
-  // dma-buf fd is available for HTP accelerator registration.
-  EXPECT_GE(sub_impl->get_qc_buffer()->dmabuf_fd(), 0);
+  // Writes by the publisher are visible to the subscriber (same pages).
+  rk->data()[1] = 0x77;
+  EXPECT_EQ(sub_impl->get_rk_buffer()->data()[1], 0x77);
 }
 
-// Roundtrip with broker miss (stale uid) returns empty impl, not crash.
-TEST(QcBufferBackendTest, FromDescriptorReturnsFallbackOnBrokerMiss)
+TEST(RkBufferBackendTest, RoundTripWithSystemHeap)
 {
-  QcBufferBackend backend;
+  if (!DmaHeapAllocator::instance().available(Heap::kSystem)) {
+    GTEST_SKIP() << "/dev/dma_heap/system not available";
+  }
+  RkBufferBackend backend;
   auto ep = make_endpoint();
+  RkBufferImpl<uint8_t> pub_impl(4096);
+  pub_impl.get_rk_buffer()->data()[100] = 0x11;
 
-  qc_buffer_backend_msgs::msg::QcBufferDescriptor desc;
-  desc.element_type_name = typeid(uint8_t).name();
-  desc.use_ipc = true;
-  desc.uid = 0xDEADBEEF0ULL;
+  auto desc_ptr = backend.create_descriptor_with_endpoint(&pub_impl, ep);
+  ASSERT_NE(desc_ptr, nullptr);
+  auto sub = backend.from_descriptor_with_endpoint(desc_ptr.get(), ep);
+  const auto * sub_impl = static_cast<const RkBufferImpl<uint8_t> *>(sub.get());
+  ASSERT_NE(sub_impl->get_rk_buffer(), nullptr);
+  EXPECT_EQ(sub_impl->get_rk_buffer()->data()[100], 0x11);
+}
+
+TEST(RkBufferBackendTest, FromDescriptorRejectsTypeMismatch)
+{
+  auto desc = valid_descriptor();
+  desc.element_type_name = "wrong_type";
+  EXPECT_EQ(impl_size(RkBufferBackend().from_descriptor_with_endpoint(&desc, make_endpoint())), 0u);
+}
+
+TEST(RkBufferBackendTest, FromDescriptorRejectsMissingSocket)
+{
+  auto desc = valid_descriptor();
+  desc.use_ipc = false;
+  desc.ipc_socket_path.clear();
+  EXPECT_EQ(impl_size(RkBufferBackend().from_descriptor_with_endpoint(&desc, make_endpoint())), 0u);
+}
+
+// A descriptor claiming more elements than the dma-buf holds must not be
+// mapped (would allow out-of-bounds reads).
+TEST(RkBufferBackendTest, FromDescriptorRejectsInconsistentSizes)
+{
+  auto desc = valid_descriptor();
+  desc.size = 128;
   desc.dmabuf_size = 64;
-  desc.size = 64;
-  // Use the current broker socket (broker is running but uid is unknown).
-  desc.ipc_socket_path = FdBroker::instance().socket_path();
+  EXPECT_EQ(impl_size(RkBufferBackend().from_descriptor_with_endpoint(&desc, make_endpoint())), 0u);
+}
 
-  auto result = backend.from_descriptor_with_endpoint(&desc, ep);
-  ASSERT_NE(result.get(), nullptr);
-  const auto * impl =
-    static_cast<const rosidl::BufferImplBase<uint8_t> *>(result.get());
-  EXPECT_EQ(impl->size(), 0u);
+// The receiver verifies the real fd size, not just the descriptor fields.
+TEST(RkBufferBackendTest, FromDescriptorRejectsSizeLargerThanFd)
+{
+  RkBufferBackend backend;
+  auto ep = make_endpoint();
+  auto rk = std::make_shared<RkBuffer>(make_memfd(64), 64, Heap::kUnknown);
+  RkBufferImpl<uint8_t> pub_impl(rk, 64);
+  auto desc_ptr = backend.create_descriptor_with_endpoint(&pub_impl, ep);
+  ASSERT_NE(desc_ptr, nullptr);
+  auto * desc = static_cast<Descriptor *>(desc_ptr.get());
+  desc->size = 1 << 20;
+  desc->dmabuf_size = 1 << 20;
+  EXPECT_EQ(impl_size(backend.from_descriptor_with_endpoint(desc, ep)), 0u);
+}
+
+TEST(RkBufferBackendTest, FromDescriptorFallsBackOnBrokerMiss)
+{
+  auto desc = valid_descriptor();
+  EXPECT_EQ(impl_size(RkBufferBackend().from_descriptor_with_endpoint(&desc, make_endpoint())), 0u);
 }
 
 int main(int argc, char ** argv)

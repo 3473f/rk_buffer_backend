@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Runs the publisher and subscriber as composable nodes in ONE container
-# process, so qc_buffer_backend delivers the payload zero-copy.
+# process, so rk_buffer_backend delivers the payload zero-copy.
 
 import launch
 from launch import LaunchDescription
@@ -23,20 +23,20 @@ from launch_ros.descriptions import ComposableNode
 
 def generate_launch_description():
     pub_node = ComposableNode(
-        package='qc_buffer_tutorial',
-        plugin='QcImagePublisher',
-        name='qc_image_publisher',
+        package='rk_buffer_tutorial',
+        plugin='RkImagePublisher',
+        name='rk_image_publisher',
     )
 
     sub_node = ComposableNode(
-        package='qc_buffer_tutorial',
-        plugin='QcImageSubscriber',
-        name='qc_image_subscriber',
+        package='rk_buffer_tutorial',
+        plugin='RkImageSubscriber',
+        name='rk_image_subscriber',
     )
 
     container = ComposableNodeContainer(
         name = "container",
-        namespace = "qc_buffer_backend_test",
+        namespace = "rk_buffer_backend_test",
         package = "rclcpp_components",
         executable='component_container',
         output = "screen",
