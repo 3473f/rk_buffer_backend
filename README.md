@@ -1,4 +1,4 @@
-# qc_buffer_backend
+# rk_buffer_backend
 
 A `rosidl::Buffer<T>` storage backend for Qualcomm platforms that delivers message payloads with **HTP–CPU zero-copy** in ROS2 pipeline.
 
