@@ -1,0 +1,9 @@
+<!-- Copyright 2026 Open Source Robotics Foundation, Inc.
+     Licensed under the Apache License, Version 2.0 -->
+<library path="rk_buffer_backend">
+  <class name="rk"
+         type="rk_buffer_backend::RkBufferBackend"
+         base_class_type="rosidl::BufferBackend">
+    <description>Rockchip backend for buffer serialization with dma-buf zero-copy</description>
+  </class>
+</library>

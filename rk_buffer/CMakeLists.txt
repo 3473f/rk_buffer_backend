@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(qc_buffer)
+project(rk_buffer)
 
 if(NOT CMAKE_CXX_STANDARD)
   set(CMAKE_CXX_STANDARD 17)
@@ -11,13 +11,13 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(rosidl_buffer REQUIRED)
-find_package(qc_buffer_backend_msgs REQUIRED)
+find_package(rk_buffer_backend_msgs REQUIRED)
 find_package(rmw REQUIRED)
 find_package(rcutils REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
   src/rpcmem_loader.cpp
-  src/qc_buffer.cpp
+  src/rk_buffer.cpp
   src/fd_broker.cpp
 )
 
@@ -31,7 +31,7 @@ target_link_libraries(${PROJECT_NAME}
     rosidl_buffer::rosidl_buffer
     rmw::rmw
     rcutils::rcutils
-    ${qc_buffer_backend_msgs_TARGETS}
+    ${rk_buffer_backend_msgs_TARGETS}
   PRIVATE
     ${CMAKE_DL_LIBS}
 )
@@ -51,7 +51,7 @@ install(
 )
 
 ament_export_targets(${PROJECT_NAME} HAS_LIBRARY_TARGET)
-ament_export_dependencies(rosidl_buffer qc_buffer_backend_msgs rmw rcutils)
+ament_export_dependencies(rosidl_buffer rk_buffer_backend_msgs rmw rcutils)
 ament_export_libraries(${PROJECT_NAME})
 ament_export_include_directories(include/${PROJECT_NAME})
 
@@ -60,11 +60,11 @@ if(BUILD_TESTING)
   ament_lint_auto_find_test_dependencies()
 
   find_package(ament_cmake_gtest REQUIRED)
-  ament_add_gtest(test_qc_buffer
-    test/test_qc_buffer.cpp
+  ament_add_gtest(test_rk_buffer
+    test/test_rk_buffer.cpp
   )
-  if(TARGET test_qc_buffer)
-    target_link_libraries(test_qc_buffer
+  if(TARGET test_rk_buffer)
+    target_link_libraries(test_rk_buffer
       ${PROJECT_NAME}
       rosidl_buffer::rosidl_buffer
     )

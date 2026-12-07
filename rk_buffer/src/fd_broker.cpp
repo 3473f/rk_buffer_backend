@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "qc_buffer/fd_broker.hpp"
+#include "rk_buffer/fd_broker.hpp"
 
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -25,7 +25,7 @@
 
 #include "rcutils/logging_macros.h"
 
-namespace qc_buffer_backend
+namespace rk_buffer_backend
 {
 
 FdBroker & FdBroker::instance()
@@ -69,11 +69,11 @@ void FdBroker::start()
   server_fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
   if (server_fd_ < 0) {
     RCUTILS_LOG_ERROR_NAMED(
-      "qc_buffer_backend", "FdBroker: socket() failed: %s", strerror(errno));
+      "rk_buffer_backend", "FdBroker: socket() failed: %s", strerror(errno));
     return;
   }
 
-  socket_path_ = "/tmp/qc_broker_" + std::to_string(getpid()) + ".sock";
+  socket_path_ = "/tmp/rk_broker_" + std::to_string(getpid()) + ".sock";
   ::unlink(socket_path_.c_str());
 
   struct sockaddr_un addr{};
@@ -82,7 +82,7 @@ void FdBroker::start()
 
   if (::bind(server_fd_, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) < 0) {
     RCUTILS_LOG_ERROR_NAMED(
-      "qc_buffer_backend", "FdBroker: bind() failed: %s", strerror(errno));
+      "rk_buffer_backend", "FdBroker: bind() failed: %s", strerror(errno));
     ::close(server_fd_);
     server_fd_ = -1;
     return;
@@ -90,7 +90,7 @@ void FdBroker::start()
 
   if (::listen(server_fd_, 16) < 0) {
     RCUTILS_LOG_ERROR_NAMED(
-      "qc_buffer_backend", "FdBroker: listen() failed: %s", strerror(errno));
+      "rk_buffer_backend", "FdBroker: listen() failed: %s", strerror(errno));
     ::close(server_fd_);
     server_fd_ = -1;
     return;
@@ -109,7 +109,7 @@ void FdBroker::worker_loop()
         break;
       }
       RCUTILS_LOG_WARN_NAMED(
-        "qc_buffer_backend", "FdBroker: accept() failed: %s", strerror(errno));
+        "rk_buffer_backend", "FdBroker: accept() failed: %s", strerror(errno));
       continue;
     }
     active_connections_.fetch_add(1, std::memory_order_relaxed);
@@ -150,7 +150,7 @@ void FdBroker::handle_connection(int conn_fd)
 
   if (tmp_fd < 0) {
     RCUTILS_LOG_WARN_NAMED(
-      "qc_buffer_backend",
+      "rk_buffer_backend",
       "FdBroker: dup() failed for uid %" PRIu64 ": %s",
       uid, strerror(errno));
     uint8_t miss = kStatusMiss;
@@ -198,7 +198,7 @@ void FdBroker::register_buffer(uint64_t uid, int fd, uint64_t dmabuf_size)
   int dup_fd = ::dup(fd);
   if (dup_fd < 0) {
     RCUTILS_LOG_WARN_NAMED(
-      "qc_buffer_backend",
+      "rk_buffer_backend",
       "FdBroker: dup() failed during register uid %" PRIu64 ": %s",
       uid, strerror(errno));
     return;
@@ -216,4 +216,4 @@ void FdBroker::register_buffer(uint64_t uid, int fd, uint64_t dmabuf_size)
   }
 }
 
-}  // namespace qc_buffer_backend
+}  // namespace rk_buffer_backend

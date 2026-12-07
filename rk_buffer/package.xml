@@ -1,15 +1,16 @@
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
-  <name>qc_buffer</name>
+  <name>rk_buffer</name>
   <version>0.1.0</version>
-  <description>ION/dma-buf backed rosidl::Buffer storage for Qualcomm platforms,
-  providing CPU-accessible memory that can be shared zero-copy with the HTP
+  <description>Intra-process dma-buf backed rosidl::Buffer storage for Rockchip platforms,
+  providing CPU-accessible memory that can be shared zero-copy with the RGA and NPU
   via a dma-buf fd.</description>
 
-  <maintainer email="nasong@qti.qualcomm.com">Na Song</maintainer>
+  <maintainer email="mohamed.abdelaziz@tutanota.de">Mohamed Abdelaziz</maintainer>
   <license>Apache-2.0</license>
   <author email="nasong@qti.qualcomm.com">Na Song</author>
+  <author email="mohamed.abdelaziz@tutanota.de">Mohamed Abdelaziz</author>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 

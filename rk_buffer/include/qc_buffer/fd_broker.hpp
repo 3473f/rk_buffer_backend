@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#ifndef QC_BUFFER__FD_BROKER_HPP_
-#define QC_BUFFER__FD_BROKER_HPP_
+#ifndef RK_BUFFER__FD_BROKER_HPP_
+#define RK_BUFFER__FD_BROKER_HPP_
 
 #include <atomic>
 #include <cstddef>
@@ -24,9 +24,9 @@
 #include <thread>
 #include <unordered_map>
 
-#include "qc_buffer/visibility_control.h"
+#include "rk_buffer/visibility_control.h"
 
-namespace qc_buffer_backend
+namespace rk_buffer_backend
 {
 
 /// \brief Per-publisher-process fd broker for cross-process dma-buf sharing.
@@ -90,6 +90,6 @@ private:
   std::atomic<int> active_connections_{0};  // destructor spins until 0 before teardown
 };
 
-}  // namespace qc_buffer_backend
+}  // namespace rk_buffer_backend
 
-#endif  // QC_BUFFER__FD_BROKER_HPP_
+#endif  // RK_BUFFER__FD_BROKER_HPP_

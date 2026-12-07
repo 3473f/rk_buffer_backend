@@ -1,15 +1,16 @@
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
-  <name>qc_buffer_backend</name>
+  <name>rk_buffer_backend</name>
   <version>0.1.0</version>
-  <description>Pluginlib backend for ION/dma-buf backed rosidl::Buffer transport
-  on Qualcomm platforms, providing intra-process HTP-CPU zero-copy with CPU
+  <description>Pluginlib backend for dma-buf backed rosidl::Buffer transport
+  on Rockchip platforms, providing intra-process zero-copy with CPU
   fallback otherwise.</description>
 
-  <maintainer email="nasong@qti.qualcomm.com">Na Song</maintainer>
+  <maintainer email="mohamed.abdelaziz@tutanota.de">Mohamed Abdelaziz</maintainer>
   <license>Apache-2.0</license>
   <author email="nasong@qti.qualcomm.com">Na Song</author>
+  <author email="mohamed.abdelaziz@tutanota.de">Mohamed Abdelaziz</author>
 
   <buildtool_depend>ament_cmake_auto</buildtool_depend>
 
