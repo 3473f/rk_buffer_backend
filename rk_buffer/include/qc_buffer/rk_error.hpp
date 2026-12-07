@@ -1,4 +1,8 @@
 // Copyright 2026 Open Source Robotics Foundation, Inc.
+// Copyright 2026 Mohamed Abdelaziz
+//
+// Changes:
+// - Renamed QcError to RkError and updated the namespace accordingly
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -21,8 +25,8 @@
 namespace rk_buffer_backend
 {
 
-/// \brief Exception type for qc_buffer errors that break the API contract
-/// (e.g. an explicit qc allocation request that fails, or a type mismatch).
+/// \brief Exception type for rk_buffer errors that break the API contract
+/// (e.g. an explicit rk allocation request that fails, or a type mismatch).
 /// Environmental or scenario limitations that merely prevent zero-copy are
 /// handled by graceful CPU fallback, not by throwing.
 class RkError : public std::runtime_error
