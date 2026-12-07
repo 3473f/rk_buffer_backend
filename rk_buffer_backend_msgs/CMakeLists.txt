@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(qc_buffer_backend_msgs)
+project(rk_buffer_backend_msgs)
 
 if(NOT CMAKE_CXX_STANDARD)
   set(CMAKE_CXX_STANDARD 17)
@@ -13,7 +13,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
-  "msg/QcBufferDescriptor.msg"
+  "msg/RkBufferDescriptor.msg"
 )
 
 if(BUILD_TESTING)

@@ -12,6 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# DMA-BUF heap the payload was allocated from.
+uint8 HEAP_UNKNOWN = 0      # Imported fd: origin unknown
+uint8 HEAP_SYSTEM = 1       # /dev/dma_heap/system: scattered pages, may lie above 4 GB
+uint8 HEAP_CMA = 2          # /dev/dma_heap/cma: physically contiguous
+
 uint64 size                 # Number of elements (Phase 1: equals byte count since uint8_t)
 string element_type_name    # Type name for validation (e.g. typeid(uint8_t).name())
 
@@ -20,9 +25,10 @@ int32  pid                  # Publisher process ID; subscriber compares getpid()
 uint64 vaddr                # Publisher CPU virtual address (valid within the same process)
 uint64 uid                  # Unique per allocation, used for registry lookup and staleness detection
 
-# dma-buf metadata (same-process HTP registration; cross-process transfer in Phase 2)
+# dma-buf metadata (same-process registration; cross-process transfer in Phase 2)
 int32  dmabuf_fd            # dma-buf file descriptor (directly valid within the same process)
-uint64 dmabuf_size         # Byte size for mapping
+uint64 dmabuf_size          # Byte size for mapping
+uint8  heap                 # One of the HEAP_* constants above
 
 # --- Reserved for Phase 2 (cross-process SCM_RIGHTS); not populated in Phase 1 ---
 bool   use_ipc             # Whether cross-process IPC is used (always false in Phase 1)
